@@ -9,7 +9,7 @@ anyhow = "1"
 aws-config = "1"
 aws-credential-types = "1"
 aws-sdk-dsql = "1"
-bollard = "0.21"
+bollard = "0.22"
 rcgen = "0.14"
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls",
@@ -20,7 +20,7 @@ sqlx = { version = "0.9", default-features = false, features = [
   "tls-rustls-ring-native-roots",
   "uuid",
 ] }
-testcontainers-modules = { version = "0.15", features = [
+testcontainers-modules = { version = "0.16", features = [
   "cockroach_db",
   "http_wait",
   "postgres",
