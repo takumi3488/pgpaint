@@ -126,7 +126,14 @@ function palette(dark: boolean): Palette {
       };
 }
 
-function appendText(parent: SVGElement, value: string, x: number, y: number, color: string, size = 12): SVGTextElement {
+function appendText(
+  parent: SVGElement,
+  value: string,
+  x: number,
+  y: number,
+  color: string,
+  size = 12,
+): SVGTextElement {
   const text = createSvg("text");
   text.setAttribute("x", String(x));
   text.setAttribute("y", String(y));
@@ -174,7 +181,7 @@ function layoutTables(graph: GraphResponse): { boxes: Box[]; width: number; heig
   }
   layers.forEach((layer) => layer?.sort((left, right) => left.name.localeCompare(right.name)));
 
-  const layerWidths = layers.map((layer) => layer?.length ? nodeWidth : 0);
+  const layerWidths = layers.map((layer) => (layer?.length ? nodeWidth : 0));
   let x = diagramPadding;
   const boxes: Box[] = [];
   let contentHeight = 0;
@@ -263,7 +270,14 @@ function drawGraph(mount: DiagramMount): void {
     path.append(title);
     svg.append(path);
 
-    const label = appendText(svg, edge.cardinality, middleX + 5, (fromCenter + toCenter) / 2 - 4, stroke, 11);
+    const label = appendText(
+      svg,
+      edge.cardinality,
+      middleX + 5,
+      (fromCenter + toCenter) / 2 - 4,
+      stroke,
+      11,
+    );
     label.setAttribute("font-weight", "600");
   }
 
@@ -287,7 +301,10 @@ function drawGraph(mount: DiagramMount): void {
     group.append(card);
 
     const header = createSvg("path");
-    header.setAttribute("d", `M 7 0 H ${box.width - 7} Q ${box.width} 0 ${box.width} 7 V ${headerHeight} H 0 V 7 Q 0 0 7 0`);
+    header.setAttribute(
+      "d",
+      `M 7 0 H ${box.width - 7} Q ${box.width} 0 ${box.width} 7 V ${headerHeight} H 0 V 7 Q 0 0 7 0`,
+    );
     header.setAttribute("fill", colors.header);
     group.append(header);
     appendText(group, box.table.name, 12, 27, colors.text, 14).setAttribute("font-weight", "700");
@@ -325,15 +342,21 @@ function drawGraph(mount: DiagramMount): void {
     title.textContent = `Open ${mount.schema}.${box.table.name}`;
     group.append(title);
     const open = () => {
-      window.location.assign(`${mount.tableUrlPrefix}${encodeURIComponent(mount.schema)}/${encodeURIComponent(box.table.name)}`);
+      window.location.assign(
+        `${mount.tableUrlPrefix}${encodeURIComponent(mount.schema)}/${encodeURIComponent(box.table.name)}`,
+      );
     };
     group.addEventListener("click", open, { signal: mount.listeners.signal });
-    group.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        open();
-      }
-    }, { signal: mount.listeners.signal });
+    group.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          open();
+        }
+      },
+      { signal: mount.listeners.signal },
+    );
     svg.append(group);
   }
 
@@ -370,7 +393,10 @@ function exportSvg(mount: DiagramMount): void {
   copy.setAttribute("height", String(mount.baseViewBox.height));
   copy.setAttribute("viewBox", `0 0 ${mount.baseViewBox.width} ${mount.baseViewBox.height}`);
   const content = new XMLSerializer().serializeToString(copy);
-  download(`er-${safeFilename(mount.schema)}.svg`, new Blob([content], { type: "image/svg+xml;charset=utf-8" }));
+  download(
+    `er-${safeFilename(mount.schema)}.svg`,
+    new Blob([content], { type: "image/svg+xml;charset=utf-8" }),
+  );
 }
 
 function exportPng(mount: DiagramMount): void {
@@ -380,7 +406,11 @@ function exportPng(mount: DiagramMount): void {
   copy.setAttribute("width", String(width));
   copy.setAttribute("height", String(height));
   copy.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  const source = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml;charset=utf-8" }));
+  const source = URL.createObjectURL(
+    new Blob([new XMLSerializer().serializeToString(copy)], {
+      type: "image/svg+xml;charset=utf-8",
+    }),
+  );
   const image = new Image();
   image.onload = () => {
     const canvas = document.createElement("canvas");
@@ -418,22 +448,28 @@ async function loadGraph(mount: DiagramMount, filter: string): Promise<void> {
   if (filter) url.searchParams.set("filter", filter);
   mount.status.textContent = "Loading diagram…";
   try {
-    const response = await fetch(url, { headers: { accept: "application/json" }, signal: request.signal });
+    const response = await fetch(url, {
+      headers: { accept: "application/json" },
+      signal: request.signal,
+    });
     if (!response.ok) throw new Error(`Diagram request failed (${response.status}).`);
-    const graph = await response.json() as GraphResponse;
+    const graph = (await response.json()) as GraphResponse;
     if (mount.request !== request) return;
     mount.graph = graph;
     drawGraph(mount);
     if (graph.total_tables > graph.tables.length) {
       mount.status.textContent = `Showing ${graph.tables.length} of ${graph.total_tables} tables. Filter to find other tables.`;
     } else if (graph.tables.length === 0) {
-      mount.status.textContent = filter ? `No tables match “${filter}”.` : "This schema has no tables to display.";
+      mount.status.textContent = filter
+        ? `No tables match “${filter}”.`
+        : "This schema has no tables to display.";
     } else {
       mount.status.textContent = `${graph.tables.length} ${graph.tables.length === 1 ? "table" : "tables"}${filter ? ` matching “${filter}”` : ""}.`;
     }
   } catch (error) {
     if (request.signal.aborted) return;
-    mount.status.textContent = error instanceof Error ? error.message : "Could not load the ER diagram.";
+    mount.status.textContent =
+      error instanceof Error ? error.message : "Could not load the ER diagram.";
   }
 }
 
@@ -449,7 +485,19 @@ function mountDiagram(root: HTMLElement): void {
   const graphUrl = root.dataset.graphUrl;
   const tableUrlPrefix = root.dataset.tableUrlPrefix;
   const schema = root.dataset.schema;
-  if (!canvas || !search || !select || !status || !fitButton || !exportSvgButton || !exportPngButton || !graphUrl || !tableUrlPrefix || !schema) return;
+  if (
+    !canvas ||
+    !search ||
+    !select ||
+    !status ||
+    !fitButton ||
+    !exportSvgButton ||
+    !exportPngButton ||
+    !graphUrl ||
+    !tableUrlPrefix ||
+    !schema
+  )
+    return;
 
   const colorScheme = window.matchMedia("(prefers-color-scheme: dark)");
   const mount: DiagramMount = {
@@ -480,54 +528,72 @@ function mountDiagram(root: HTMLElement): void {
   const signal = mount.listeners.signal;
 
   select.addEventListener("change", () => window.location.assign(select.value), { signal });
-  search.addEventListener("input", () => {
-    if (mount.searchTimer !== null) window.clearTimeout(mount.searchTimer);
-    mount.searchTimer = window.setTimeout(() => {
-      mount.searchTimer = null;
-      void loadGraph(mount, search.value.trim());
-    }, 220);
-  }, { signal });
+  search.addEventListener(
+    "input",
+    () => {
+      if (mount.searchTimer !== null) window.clearTimeout(mount.searchTimer);
+      mount.searchTimer = window.setTimeout(() => {
+        mount.searchTimer = null;
+        void loadGraph(mount, search.value.trim());
+      }, 220);
+    },
+    { signal },
+  );
   fitButton.addEventListener("click", () => fitToView(mount), { signal });
   exportSvgButton.addEventListener("click", () => exportSvg(mount), { signal });
   exportPngButton.addEventListener("click", () => exportPng(mount), { signal });
-  canvas.addEventListener("wheel", (event) => {
-    if (!mount.svg || !mount.viewBox) return;
-    event.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const ratioX = (event.clientX - rect.left) / rect.width;
-    const ratioY = (event.clientY - rect.top) / rect.height;
-    if (!mount.baseViewBox) return;
-    const factor = event.deltaY < 0 ? 0.88 : 1.12;
-    const viewBox = mount.viewBox;
-    const zoom = Math.min(12, Math.max(0.08, viewBox.width / mount.baseViewBox.width * factor));
-    const width = mount.baseViewBox.width * zoom;
-    const height = mount.baseViewBox.height * zoom;
-    setViewBox(mount, {
-      x: viewBox.x + (viewBox.width - width) * ratioX,
-      y: viewBox.y + (viewBox.height - height) * ratioY,
-      width,
-      height,
-    });
-  }, { passive: false, signal });
-  canvas.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || !mount.viewBox) return;
-    const target = event.target;
-    if (target instanceof Element && target.closest("[data-table-name]")) return;
-    mount.drag = { x: event.clientX, y: event.clientY, viewBox: { ...mount.viewBox } };
-    canvas.setPointerCapture(event.pointerId);
-  }, { signal });
-  canvas.addEventListener("pointermove", (event) => {
-    if (!mount.drag || !mount.viewBox) return;
-    const rect = canvas.getBoundingClientRect();
-    const deltaX = event.clientX - mount.drag.x;
-    const deltaY = event.clientY - mount.drag.y;
-    setViewBox(mount, {
-      ...mount.drag.viewBox,
-      x: mount.drag.viewBox.x - deltaX * mount.drag.viewBox.width / rect.width,
-      y: mount.drag.viewBox.y - deltaY * mount.drag.viewBox.height / rect.height,
-    });
-  }, { signal });
-  const endDrag = () => { mount.drag = null; };
+  canvas.addEventListener(
+    "wheel",
+    (event) => {
+      if (!mount.svg || !mount.viewBox) return;
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const ratioX = (event.clientX - rect.left) / rect.width;
+      const ratioY = (event.clientY - rect.top) / rect.height;
+      if (!mount.baseViewBox) return;
+      const factor = event.deltaY < 0 ? 0.88 : 1.12;
+      const viewBox = mount.viewBox;
+      const zoom = Math.min(12, Math.max(0.08, (viewBox.width / mount.baseViewBox.width) * factor));
+      const width = mount.baseViewBox.width * zoom;
+      const height = mount.baseViewBox.height * zoom;
+      setViewBox(mount, {
+        x: viewBox.x + (viewBox.width - width) * ratioX,
+        y: viewBox.y + (viewBox.height - height) * ratioY,
+        width,
+        height,
+      });
+    },
+    { passive: false, signal },
+  );
+  canvas.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.button !== 0 || !mount.viewBox) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-table-name]")) return;
+      mount.drag = { x: event.clientX, y: event.clientY, viewBox: { ...mount.viewBox } };
+      canvas.setPointerCapture(event.pointerId);
+    },
+    { signal },
+  );
+  canvas.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!mount.drag || !mount.viewBox) return;
+      const rect = canvas.getBoundingClientRect();
+      const deltaX = event.clientX - mount.drag.x;
+      const deltaY = event.clientY - mount.drag.y;
+      setViewBox(mount, {
+        ...mount.drag.viewBox,
+        x: mount.drag.viewBox.x - (deltaX * mount.drag.viewBox.width) / rect.width,
+        y: mount.drag.viewBox.y - (deltaY * mount.drag.viewBox.height) / rect.height,
+      });
+    },
+    { signal },
+  );
+  const endDrag = () => {
+    mount.drag = null;
+  };
   canvas.addEventListener("pointerup", endDrag, { signal });
   canvas.addEventListener("pointercancel", endDrag, { signal });
   colorScheme.addEventListener("change", mount.colorSchemeChanged);

@@ -25,9 +25,7 @@ document.addEventListener("htmx:configRequest", (event) => {
   const request = (event as CustomEvent<HtmxRequestConfig>).detail;
   request.headers["x-csrf-token"] = csrfToken();
 
-  const form = request.elt instanceof HTMLFormElement
-    ? request.elt
-    : request.elt.closest("form");
+  const form = request.elt instanceof HTMLFormElement ? request.elt : request.elt.closest("form");
   if (!form) return;
 
   const textarea = syncSqlForm(form);
@@ -51,9 +49,10 @@ document.addEventListener("htmx:load", (event) => {
 });
 
 function initializeConnectionForms(root: ParentNode): void {
-  const forms = root instanceof HTMLFormElement && root.matches("[data-connection-form]")
-    ? [root]
-    : Array.from(root.querySelectorAll<HTMLFormElement>("[data-connection-form]"));
+  const forms =
+    root instanceof HTMLFormElement && root.matches("[data-connection-form]")
+      ? [root]
+      : Array.from(root.querySelectorAll<HTMLFormElement>("[data-connection-form]"));
 
   for (const form of forms) {
     if (form.dataset.engineBound) continue;
@@ -64,7 +63,9 @@ function initializeConnectionForms(root: ParentNode): void {
 
     const updateFields = (): void => {
       const isDsql = engine.value === "aurora_dsql";
-      for (const element of form.querySelectorAll<HTMLElement>("[data-dsql-fields], [data-password-fields]")) {
+      for (const element of form.querySelectorAll<HTMLElement>(
+        "[data-dsql-fields], [data-password-fields]",
+      )) {
         element.hidden = element.hasAttribute("data-dsql-fields") ? !isDsql : isDsql;
       }
       if (passwordFields) passwordFields.disabled = isDsql;
@@ -82,12 +83,16 @@ function initializeConnectionForms(root: ParentNode): void {
 }
 
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => {
-    initializeSqlEditors(document);
-    initializeConnectionForms(document);
-    initializeErDiagrams(document);
-    initializeAuth(document);
-  }, { once: true });
+  document.addEventListener(
+    "DOMContentLoaded",
+    () => {
+      initializeSqlEditors(document);
+      initializeConnectionForms(document);
+      initializeErDiagrams(document);
+      initializeAuth(document);
+    },
+    { once: true },
+  );
 } else {
   initializeSqlEditors(document);
   initializeConnectionForms(document);

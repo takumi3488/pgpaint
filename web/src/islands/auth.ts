@@ -11,7 +11,7 @@ type AuthResponse = {
 
 function object(value: unknown): JsonObject | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as JsonObject
+    ? (value as JsonObject)
     : undefined;
 }
 
@@ -46,14 +46,15 @@ function parseFlow(value: unknown): AuthFlow {
 }
 
 function report(element: Element, message: string): void {
-  const status = element.closest("[data-auth-status-root]")?.querySelector<HTMLElement>("[data-auth-status]")
-    ?? element.closest("main")?.querySelector<HTMLElement>("[data-auth-status]");
+  const status =
+    element.closest("[data-auth-status-root]")?.querySelector<HTMLElement>("[data-auth-status]") ??
+    element.closest("main")?.querySelector<HTMLElement>("[data-auth-status]");
   if (status) status.textContent = message;
 }
 
 function decodeBase64Url(value: string): ArrayBuffer {
   const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const binary = atob(base64 + "=".repeat((4 - base64.length % 4) % 4));
+  const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
   return bytes.buffer;
@@ -66,7 +67,9 @@ function encodeBase64Url(value: ArrayBuffer): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function credentialOptions(value: unknown): PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions {
+function credentialOptions(
+  value: unknown,
+): PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions {
   const root = object(value);
   if (!root) throw new Error("Invalid passkey options");
   const options = object(root.publicKey) ?? root;
@@ -91,7 +94,8 @@ function credentialOptions(value: unknown): PublicKeyCredentialCreationOptions |
     }
   }
   // Keep provider-specific WebAuthn fields after validating every binary field consumed by WebAuthn.
-  return converted as unknown as PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions;
+  return converted as unknown as
+    PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions;
 }
 
 function credentialResponse(credential: PublicKeyCredential): AuthResponse {
@@ -116,11 +120,15 @@ function credentialResponse(credential: PublicKeyCredential): AuthResponse {
 }
 
 async function authenticateWithPasskey(button: HTMLButtonElement): Promise<void> {
-  if (!navigator.credentials || !("PublicKeyCredential" in window)) throw new Error("Passkeys are not supported by this browser");
+  if (!navigator.credentials || !("PublicKeyCredential" in window))
+    throw new Error("Passkeys are not supported by this browser");
   report(button, "Waiting for your passkey…");
   const flow = parseFlow(await authPost("/auth/passkeys/authentication/start", { user: null }));
-  const credential = await navigator.credentials.get({ publicKey: credentialOptions(flow.options) as PublicKeyCredentialRequestOptions });
-  if (!(credential instanceof PublicKeyCredential)) throw new Error("The passkey ceremony was cancelled");
+  const credential = await navigator.credentials.get({
+    publicKey: credentialOptions(flow.options) as PublicKeyCredentialRequestOptions,
+  });
+  if (!(credential instanceof PublicKeyCredential))
+    throw new Error("The passkey ceremony was cancelled");
   await authPost("/auth/passkeys/authentication/finish", {
     flow_id: flow.flow_id,
     response: credentialResponse(credential),
@@ -129,11 +137,15 @@ async function authenticateWithPasskey(button: HTMLButtonElement): Promise<void>
 }
 
 async function registerPasskey(button: HTMLButtonElement): Promise<void> {
-  if (!navigator.credentials || !("PublicKeyCredential" in window)) throw new Error("Passkeys are not supported by this browser");
+  if (!navigator.credentials || !("PublicKeyCredential" in window))
+    throw new Error("Passkeys are not supported by this browser");
   report(button, "Waiting for your passkey…");
   const flow = parseFlow(await authPost("/auth/passkeys/registration/start"));
-  const credential = await navigator.credentials.create({ publicKey: credentialOptions(flow.options) as PublicKeyCredentialCreationOptions });
-  if (!(credential instanceof PublicKeyCredential)) throw new Error("The passkey ceremony was cancelled");
+  const credential = await navigator.credentials.create({
+    publicKey: credentialOptions(flow.options) as PublicKeyCredentialCreationOptions,
+  });
+  if (!(credential instanceof PublicKeyCredential))
+    throw new Error("The passkey ceremony was cancelled");
   await authPost("/auth/passkeys/registration/finish", {
     flow_id: flow.flow_id,
     response: credentialResponse(credential),
@@ -146,14 +158,17 @@ async function beginOAuth(button: HTMLButtonElement): Promise<void> {
   const provider = button.dataset.oauthProvider;
   if (!provider) return;
   report(button, "Connecting to sign-in provider…");
-  const response = await csrfFetch(`/auth/oauth/${encodeURIComponent(provider)}/start`, { method: "POST" });
+  const response = await csrfFetch(`/auth/oauth/${encodeURIComponent(provider)}/start`, {
+    method: "POST",
+  });
   const result: unknown = await response.json().catch(() => null);
   const authorizationUrl = object(result)?.authorization_url;
   if (!response.ok || typeof authorizationUrl !== "string") {
     throw new Error(errorCode(result) ?? "Could not start provider sign-in");
   }
   const destination = new URL(authorizationUrl, window.location.href);
-  if (destination.protocol !== "https:") throw new Error("The provider returned an invalid sign-in URL");
+  if (destination.protocol !== "https:")
+    throw new Error("The provider returned an invalid sign-in URL");
   window.location.assign(destination.href);
 }
 
@@ -184,9 +199,10 @@ async function submitEmailOtp(form: HTMLFormElement): Promise<void> {
 }
 
 async function loadPasskeys(root: ParentNode, force = false): Promise<void> {
-  const lists = root instanceof Element && root.matches("[data-passkey-list]")
-    ? [root as HTMLUListElement]
-    : Array.from(root.querySelectorAll<HTMLUListElement>("[data-passkey-list]"));
+  const lists =
+    root instanceof Element && root.matches("[data-passkey-list]")
+      ? [root as HTMLUListElement]
+      : Array.from(root.querySelectorAll<HTMLUListElement>("[data-passkey-list]"));
   for (const list of lists) {
     if (list.dataset.loaded && !force) continue;
     list.dataset.loaded = "true";
@@ -205,7 +221,8 @@ async function loadPasskeys(root: ParentNode, force = false): Promise<void> {
           const passkey = object(value);
           const item = document.createElement("li");
           item.className = "break-all font-mono";
-          item.textContent = passkey && typeof passkey.id === "string" ? passkey.id : "Unknown credential";
+          item.textContent =
+            passkey && typeof passkey.id === "string" ? passkey.id : "Unknown credential";
           list.append(item);
         }
       }
@@ -222,7 +239,9 @@ export function initializeAuth(root: ParentNode): void {
 
 document.addEventListener("click", (event) => {
   if (!(event.target instanceof Element)) return;
-  const button = event.target.closest<HTMLButtonElement>("button[data-oauth-provider], button[data-passkey-login], button[data-passkey-register]");
+  const button = event.target.closest<HTMLButtonElement>(
+    "button[data-oauth-provider], button[data-passkey-login], button[data-passkey-register]",
+  );
   if (!button) return;
   event.preventDefault();
   const action = button.hasAttribute("data-oauth-provider")
@@ -230,7 +249,9 @@ document.addEventListener("click", (event) => {
     : button.hasAttribute("data-passkey-login")
       ? authenticateWithPasskey(button)
       : registerPasskey(button);
-  void action.catch((error: unknown) => report(button, error instanceof Error ? error.message : "Authentication failed"));
+  void action.catch((error: unknown) =>
+    report(button, error instanceof Error ? error.message : "Authentication failed"),
+  );
 });
 
 document.addEventListener("submit", (event) => {
@@ -243,11 +264,14 @@ document.addEventListener("submit", (event) => {
         if (!response.ok) throw new Error("Could not sign out");
         window.location.assign("/login");
       })
-      .catch((error: unknown) => report(form, error instanceof Error ? error.message : "Could not sign out"));
+      .catch((error: unknown) =>
+        report(form, error instanceof Error ? error.message : "Could not sign out"),
+      );
     return;
   }
   if (!form.matches("form[data-email-otp]")) return;
   event.preventDefault();
-  void submitEmailOtp(form).catch((error: unknown) => report(form, error instanceof Error ? error.message : "Authentication failed"));
+  void submitEmailOtp(form).catch((error: unknown) =>
+    report(form, error instanceof Error ? error.message : "Authentication failed"),
+  );
 });
-
