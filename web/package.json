@@ -4,7 +4,11 @@
   "type": "module",
   "scripts": {
     "build": "bun build ./src/app.ts --target browser --outdir ../public/assets --minify",
-    "watch": "bun build ./src/app.ts --target browser --outdir ../public/assets --watch"
+    "watch": "bun build ./src/app.ts --target browser --outdir ../public/assets --watch",
+    "typecheck": "bun check --no-script",
+    "fmt": "bun fmt --no-script",
+    "fmt:check": "bun fmt --no-script --check",
+    "lint": "bun lint --no-script"
   },
   "dependencies": {
     "@codemirror/lang-sql": "^6.10.0",

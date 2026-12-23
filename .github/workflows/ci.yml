@@ -20,6 +20,11 @@ jobs:
         run: bun install --frozen-lockfile && bun run build
         working-directory: web
 
+      - name: Check web sources
+        shell: bash
+        run: bun run fmt:check && bun run lint && bun run typecheck
+        working-directory: web
+
 
       - name: Install taplo
         shell: bash

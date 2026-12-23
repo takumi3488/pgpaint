@@ -53,7 +53,9 @@ function mountSqlEditor(textarea: HTMLTextAreaElement): void {
         theme.of(themeExtension(colorScheme.matches)),
         EditorState.readOnly.of(readOnly),
         EditorView.editable.of(!readOnly),
-        EditorView.contentAttributes.of({ "aria-label": textarea.getAttribute("aria-label") ?? "SQL editor" }),
+        EditorView.contentAttributes.of({
+          "aria-label": textarea.getAttribute("aria-label") ?? "SQL editor",
+        }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) textarea.value = update.state.doc.toString();
         }),
@@ -73,7 +75,16 @@ function mountSqlEditor(textarea: HTMLTextAreaElement): void {
     textarea.closest("form")?.requestSubmit();
   };
   mount.addEventListener("keydown", submitOnModEnter, true);
-  const editor: SqlEditorMount = { textarea, view, mount, schema, theme, colorScheme, colorSchemeChanged, submitOnModEnter };
+  const editor: SqlEditorMount = {
+    textarea,
+    view,
+    mount,
+    schema,
+    theme,
+    colorScheme,
+    colorSchemeChanged,
+    submitOnModEnter,
+  };
   mounted.set(textarea, editor);
   liveMounts.add(editor);
   colorScheme.addEventListener("change", colorSchemeChanged);
@@ -87,14 +98,16 @@ async function refreshSchema(editor: SqlEditorMount): Promise<void> {
   try {
     const response = await csrfFetch(url, { headers: { Accept: "application/json" } });
     if (!response.ok) return;
-    const completion = await response.json() as CompletionSchema;
+    const completion = (await response.json()) as CompletionSchema;
     if (!editor.textarea.isConnected) return;
     editor.view.dispatch({
-      effects: editor.schema.reconfigure(sql({
-        dialect: PostgreSQL,
-        schema: completion.schemas,
-        defaultSchema: completion.default_schema,
-      })),
+      effects: editor.schema.reconfigure(
+        sql({
+          dialect: PostgreSQL,
+          schema: completion.schemas,
+          defaultSchema: completion.default_schema,
+        }),
+      ),
     });
   } catch (error) {
     console.error("Failed to load SQL completion schema", error);
@@ -135,7 +148,6 @@ export function cleanupSqlEditors(root: Element): void {
     liveMounts.delete(editor);
   });
 }
-
 
 window.addEventListener("pgpaint:schema-changed", () => {
   for (const editor of liveMounts) void refreshSchema(editor);
