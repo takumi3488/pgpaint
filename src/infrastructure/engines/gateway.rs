@@ -26,11 +26,13 @@ use sqlx::{
 use tokio::{sync::oneshot, task::AbortHandle};
 
 use crate::domain::database::model::{Column, CompletionSchema, Relationship};
+use crate::domain::database::sql::{ReadOnlyExecution, may_commit_internally, read_only_execution};
 use crate::domain::database::{
     BrowsePage, BrowseRequest, CancelStrategy, ColumnMeta, ConnectAuth, ConnectTarget,
     ConnectionKey, DatabaseGateway, DbError, DbErrorKind, Engine, ExplainResult, FilterOp, QueryId,
     QueryRequest, QueryResult, RelationRef, RowEdit, RowEvent, SchemaTree, ServerInfo, SslMode,
-    StatementClass, StatementResult, TableDetail, ViewScope, split_statements,
+    StatementClass, StatementResult, StatementSpan, TableDetail, ViewScope, classify,
+    split_statements,
 };
 use crate::infrastructure::engines::{CancelHandle, Dialect, dialect};
 
@@ -51,7 +53,7 @@ pub struct SqlxGateway {
 
 struct GatewayInner {
     pools: RwLock<HashMap<ConnectionKey, Arc<PoolEntry>>>,
-    running: StdMutex<HashMap<(ConnectionKey, QueryId), RunningQuery>>,
+    running: StdMutex<HashMap<(ConnectionKey, QueryId), ActiveQuery>>,
     idle_ttl: Duration,
     eviction_started: AtomicBool,
 }
@@ -63,6 +65,35 @@ struct PoolEntry {
     server_info: ServerInfo,
     last_used: StdMutex<Instant>,
     type_names: RwLock<HashMap<u32, String>>,
+}
+
+/// A query between the start of `execute` and its end.
+enum ActiveQuery {
+    /// Waits for a pooled connection; dropping `cancel` cancels it before it starts.
+    Waiting {
+        cancel: oneshot::Sender<()>,
+        token: Arc<()>,
+    },
+    Running(RunningQuery),
+}
+
+impl ActiveQuery {
+    const fn token(&self) -> &Arc<()> {
+        match self {
+            Self::Waiting { token, .. } => token,
+            Self::Running(running) => &running.token,
+        }
+    }
+
+    fn abort(self) {
+        match self {
+            Self::Waiting { cancel, .. } => drop(cancel),
+            Self::Running(running) => {
+                running.close_connection.store(true, Ordering::Release);
+                running.abort.abort();
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -145,7 +176,7 @@ impl Drop for RunningQueryCleanup {
             let key = (self.key.clone(), self.id);
             if running
                 .get(&key)
-                .is_some_and(|active| Arc::ptr_eq(&active.token, &self.token))
+                .is_some_and(|active| Arc::ptr_eq(active.token(), &self.token))
             {
                 running.remove(&key);
             }
@@ -268,6 +299,38 @@ impl SqlxGateway {
         entry
     }
 
+    /// Makes the query cancelable from the start, before it has a connection.
+    fn register_waiting(
+        &self,
+        key: &ConnectionKey,
+        id: QueryId,
+    ) -> (oneshot::Receiver<()>, RunningQueryCleanup) {
+        let (cancel, canceled) = oneshot::channel();
+        let token = Arc::new(());
+        let previous = self
+            .inner
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                (key.clone(), id),
+                ActiveQuery::Waiting {
+                    cancel,
+                    token: Arc::clone(&token),
+                },
+            );
+        if let Some(previous) = previous {
+            previous.abort();
+        }
+        let cleanup = RunningQueryCleanup {
+            inner: Arc::clone(&self.inner),
+            key: key.clone(),
+            id,
+            token,
+        };
+        (canceled, cleanup)
+    }
+
     async fn execute_request(
         &self,
         key: &ConnectionKey,
@@ -275,58 +338,53 @@ impl SqlxGateway {
         request: QueryRequest,
     ) -> Result<QueryResult, DbError> {
         let started = Instant::now();
-        let mut pooled = entry.pool.acquire().await.map_err(map_sqlx_error)?;
-        let cancel_handle = entry.dialect.cancel_handle(&mut pooled).await?;
+        let query_id = request.id;
+        let (cancel_waiting, cleanup) = self.register_waiting(key, query_id);
+        let token = Arc::clone(&cleanup.token);
+        let (pooled, cancel_handle) = tokio::select! {
+            biased;
+            _ = cancel_waiting => return Err(canceled_before_execution()),
+            prepared = async {
+                let mut pooled = entry.pool.acquire().await.map_err(map_sqlx_error)?;
+                let cancel_handle = entry.dialect.cancel_handle(&mut pooled).await?;
+                Ok::<_, DbError>((pooled, cancel_handle))
+            } => prepared?,
+        };
         let close_connection = Arc::new(AtomicBool::new(false));
         let connection = QueryConnection {
             connection: pooled,
             close_on_drop: Arc::clone(&close_connection),
         };
-        let query_id = request.id;
         let request_timeout = request.timeout;
         let (start_tx, start_rx) = oneshot::channel();
         let entry_for_task = Arc::clone(&entry);
-        let inner_for_task = Arc::clone(&self.inner);
-        let task_key = key.clone();
-        let token = Arc::new(());
-        let cleanup_token = Arc::clone(&token);
-        let cleanup = RunningQueryCleanup {
-            inner: inner_for_task,
-            key: task_key,
-            id: query_id,
-            token: cleanup_token,
-        };
         let task = tokio::spawn(async move {
             let _cleanup = cleanup;
             if start_rx.await.is_err() {
-                return Err(DbError::new(
-                    DbErrorKind::Canceled,
-                    "query was canceled before execution",
-                ));
+                return Err(canceled_before_execution());
             }
             run_execute(&entry_for_task, connection, request).await
         });
         let abort = task.abort_handle();
-        let running_key = (key.clone(), query_id);
-        let previous = {
+        {
             let mut running = self
                 .inner
                 .running
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            running.insert(
-                running_key,
-                RunningQuery {
-                    cancel_handle,
-                    abort: abort.clone(),
-                    close_connection: Arc::clone(&close_connection),
-                    token: Arc::clone(&token),
-                },
-            )
-        };
-        if let Some(previous) = previous {
-            previous.close_connection.store(true, Ordering::Release);
-            previous.abort.abort();
+            // The waiting entry is gone when a cancel arrived after the connection was ready.
+            let Some(active) = running
+                .get_mut(&(key.clone(), query_id))
+                .filter(|active| Arc::ptr_eq(active.token(), &token))
+            else {
+                return Err(canceled_before_execution());
+            };
+            *active = ActiveQuery::Running(RunningQuery {
+                cancel_handle,
+                abort,
+                close_connection: Arc::clone(&close_connection),
+                token: Arc::clone(&token),
+            });
         }
         let _ = start_tx.send(());
 
@@ -342,7 +400,7 @@ impl SqlxGateway {
             let running_key = (key.clone(), query_id);
             if running
                 .get(&running_key)
-                .is_some_and(|active| Arc::ptr_eq(&active.token, &token))
+                .is_some_and(|active| Arc::ptr_eq(active.token(), &token))
             {
                 running.remove(&running_key);
             }
@@ -397,15 +455,23 @@ impl SqlxGateway {
     }
 
     async fn cancel_active(&self, key: &ConnectionKey, id: QueryId) -> Result<bool, DbError> {
-        let active = self
-            .inner
-            .running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(key.clone(), id))
-            .cloned();
-        let Some(active) = active else {
-            return Ok(false);
+        let active = {
+            let mut running = self
+                .inner
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let running_key = (key.clone(), id);
+            match running.get(&running_key) {
+                None => return Ok(false),
+                Some(ActiveQuery::Running(active)) => active.clone(),
+                Some(ActiveQuery::Waiting { .. }) => {
+                    if let Some(waiting) = running.remove(&running_key) {
+                        waiting.abort();
+                    }
+                    return Ok(true);
+                }
+            }
         };
         if !self.query_is_running(key, id, &active.token) {
             return Ok(true);
@@ -469,7 +535,7 @@ impl SqlxGateway {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(key.clone(), id))
-            .is_some_and(|active| Arc::ptr_eq(&active.token, token))
+            .is_some_and(|active| Arc::ptr_eq(active.token(), token))
     }
 
     async fn abort_and_wait(
@@ -512,6 +578,10 @@ impl PoolEntry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
     }
+}
+
+fn canceled_before_execution() -> DbError {
+    DbError::new(DbErrorKind::Canceled, "query was canceled before execution")
 }
 
 fn empty_statement_result() -> StatementResult {
@@ -1123,17 +1193,141 @@ async fn run_execute(
     request: QueryRequest,
 ) -> Result<Vec<StatementResult>, DbError> {
     let QueryRequest { sql, max_rows, .. } = request;
-    if entry.target.engine == Engine::AuroraDsql {
-        let mut statements = Vec::new();
-        for statement in split_statements(&sql) {
-            let stream = raw_sql(AssertSqlSafe(statement.text)).fetch_many(&mut *connection);
-            statements.extend(collect_stream(stream, entry, max_rows).await?);
-        }
-        Ok(statements)
+    let result = if entry.target.engine == Engine::AuroraDsql {
+        run_each_statement(entry, &mut connection, &sql, max_rows).await
+    } else if entry.target.read_only {
+        run_read_only(entry, &mut connection, &sql, max_rows).await
     } else {
-        let stream = raw_sql(AssertSqlSafe(sql)).fetch_many(&mut *connection);
-        collect_stream(stream, entry, max_rows).await
+        run_batch(entry, &mut connection, &sql, max_rows).await
+    };
+    // A failed statement after BEGIN leaves an aborted transaction. The next user of this pooled
+    // connection must not inherit it.
+    if result.is_err() && run_command(&mut connection, "ROLLBACK").await.is_err() {
+        connection.close_on_drop.store(true, Ordering::Release);
     }
+    result
+}
+
+async fn run_each_statement(
+    entry: &PoolEntry,
+    connection: &mut PgConnection,
+    sql: &str,
+    max_rows: usize,
+) -> Result<Vec<StatementResult>, DbError> {
+    let mut statements = Vec::new();
+    for span in split_statements(sql) {
+        statements.extend(run_batch(entry, connection, span.text, max_rows).await?);
+    }
+    Ok(statements)
+}
+
+async fn run_batch(
+    entry: &PoolEntry,
+    connection: &mut PgConnection,
+    sql: &str,
+    max_rows: usize,
+) -> Result<Vec<StatementResult>, DbError> {
+    let stream = raw_sql(AssertSqlSafe(sql)).fetch_many(connection);
+    collect_stream(stream, entry, max_rows).await
+}
+
+async fn run_command(connection: &mut PgConnection, sql: &'static str) -> Result<(), DbError> {
+    raw_sql(sql)
+        .execute(connection)
+        .await
+        .map(|_| ())
+        .map_err(map_sqlx_error)
+}
+
+/// Runs a batch so that nothing in it can write, whatever it does to the session's default
+/// transaction mode. `default_transaction_read_only` alone is only a default: SQL can change it.
+async fn run_read_only(
+    entry: &PoolEntry,
+    connection: &mut PgConnection,
+    sql: &str,
+    max_rows: usize,
+) -> Result<Vec<StatementResult>, DbError> {
+    // An earlier run on this pooled connection may have left either of these changed.
+    run_command(connection, "ROLLBACK").await?;
+    run_command(connection, "SET default_transaction_read_only = on").await?;
+    let spans = split_statements(sql);
+    match read_only_execution(&spans) {
+        ReadOnlyExecution::Plain => run_batch(entry, connection, sql, max_rows).await,
+        ReadOnlyExecution::Transaction => {
+            run_command(connection, "BEGIN READ ONLY").await?;
+            // PostgreSQL refuses to leave read-only mode once the transaction ran a query.
+            run_command(connection, "SELECT 1").await?;
+            let mut statements = Vec::new();
+            for span in spans {
+                statements
+                    .extend(run_checked_statement(entry, connection, sql, &span, max_rows).await?);
+            }
+            run_command(connection, "COMMIT").await?;
+            Ok(statements)
+        }
+        ReadOnlyExecution::Checked => {
+            let mut statements = Vec::new();
+            for span in spans {
+                if may_commit_internally(span.text) {
+                    return Err(unsupported(
+                        "DO and CALL cannot be combined with transaction commands on a read-only connection",
+                    ));
+                }
+                if !is_control(&span) {
+                    run_command(connection, "SET default_transaction_read_only = on").await?;
+                }
+                statements
+                    .extend(run_checked_statement(entry, connection, sql, &span, max_rows).await?);
+            }
+            Ok(statements)
+        }
+    }
+}
+
+/// Transaction and session commands write nothing themselves, and some of them must come first in
+/// a transaction, so no check runs before them.
+fn is_control(span: &StatementSpan<'_>) -> bool {
+    matches!(
+        classify(span.text),
+        StatementClass::Transaction | StatementClass::Session
+    )
+}
+
+/// Runs one statement of a batch, unless an earlier one made the transaction read-write.
+async fn run_checked_statement(
+    entry: &PoolEntry,
+    connection: &mut PgConnection,
+    sql: &str,
+    span: &StatementSpan<'_>,
+    max_rows: usize,
+) -> Result<Vec<StatementResult>, DbError> {
+    if !is_control(span) {
+        let mode = raw_sql("SHOW transaction_read_only")
+            .fetch_one(&mut *connection)
+            .await
+            .and_then(|row| row.try_get::<String, _>(0))
+            .map_err(map_sqlx_error)?;
+        if mode != "on" {
+            return Err(unsupported(
+                "read-write transactions are disabled for this read-only connection",
+            ));
+        }
+    }
+    run_batch(entry, connection, span.text, max_rows)
+        .await
+        .map_err(|error| shift_position(error, sql, span))
+}
+
+/// Turns an error position inside one statement into a position inside the whole batch.
+fn shift_position(mut error: DbError, sql: &str, span: &StatementSpan<'_>) -> DbError {
+    let before = sql
+        .get(..span.start_offset)
+        .and_then(|before| u32::try_from(before.chars().count()).ok());
+    error.position = error
+        .position
+        .zip(before)
+        .and_then(|(position, before)| position.checked_add(before));
+    error
 }
 
 fn quote_identifier(identifier: &str) -> String {
@@ -1563,8 +1757,7 @@ impl DatabaseGateway for SqlxGateway {
                 .collect::<Vec<_>>()
         };
         for query in active {
-            query.close_connection.store(true, Ordering::Release);
-            query.abort.abort();
+            query.abort();
         }
         let entry = self
             .inner
@@ -1642,10 +1835,7 @@ impl DatabaseGateway for SqlxGateway {
             return Err(unsupported("stream requires exactly one SQL statement"));
         }
         let statement = statements[0].text.to_owned();
-        if !matches!(
-            crate::domain::database::classify(&statement),
-            StatementClass::Query
-        ) {
+        if !matches!(classify(&statement), StatementClass::Query) {
             return Err(unsupported("stream requires a query statement"));
         }
         let stream = async_stream::try_stream! {

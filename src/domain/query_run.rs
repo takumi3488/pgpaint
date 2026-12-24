@@ -52,6 +52,17 @@ impl fmt::Display for QueryRunStoreError {
 
 impl std::error::Error for QueryRunStoreError {}
 
+/// What a cancel request found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelRequest {
+    /// The run is running and had no earlier cancel request.
+    Recorded,
+    /// The run is running and a cancel was already requested.
+    AlreadyRequested,
+    /// The run is unknown or finished.
+    NotRunning,
+}
+
 /// Owner- and profile-scoped storage for query runs and their bounded results.
 pub trait QueryRunStore: Send + Sync {
     /// # Errors
@@ -71,7 +82,7 @@ pub trait QueryRunStore: Send + Sync {
         owner: &OwnerId,
         profile_id: &ConnectionProfileId,
         id: QueryId,
-    ) -> bool;
+    ) -> CancelRequest;
 
     fn clear_cancel_request(&self, owner: &OwnerId, profile_id: &ConnectionProfileId, id: QueryId);
 

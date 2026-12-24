@@ -145,11 +145,20 @@ async fn assert_gateway_contract(database: &Database) -> GatewayTestResult<()> {
         .map_err(|error| {
             std::io::Error::other(format!("{engine:?} cancellation contract failed: {error}"))
         })?;
+    assert_queued_cancel_contract(&gateway, &key)
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!("{engine:?} queued cancel contract failed: {error}"))
+        })?;
     assert_browse_contract(&gateway, &key).await?;
     assert_missing_primary_key_rejected(&gateway, &key).await?;
     let unique = assert_customer_edit_contract(&gateway, &key).await?;
     assert_stream_contract(&gateway, &key).await?;
     let read_only_key = assert_read_only_contract(&gateway, database, engine).await?;
+    // Aurora DSQL sessions rely on `default_transaction_read_only` alone.
+    if engine != Engine::AuroraDsql {
+        assert_read_only_cannot_be_escaped(&gateway, &key, &read_only_key, engine).await?;
+    }
 
     if engine == Engine::AuroraDsql {
         assert_dsql_multi_statement_contract(&gateway, &key, &unique).await?;
@@ -200,6 +209,19 @@ async fn assert_query_contract(
     if engine == Engine::Postgres {
         assert!(syntax_error.position.is_some());
     }
+
+    // A failed transaction must not stay behind on the pooled connection.
+    for _ in 0..4 {
+        let failed = gateway
+            .execute(
+                key,
+                request("BEGIN; SELECT * FROM pgpaint_missing", 10, None),
+            )
+            .await;
+        assert!(failed.is_err());
+        gateway.execute(key, request("SELECT 1", 10, None)).await?;
+        gateway.schema_tree(key).await?;
+    }
     Ok(())
 }
 
@@ -241,6 +263,45 @@ async fn assert_cancellation_timeout_contract(
         .err()
         .ok_or_else(|| std::io::Error::other("request timeout must interrupt the query"))?;
     assert_eq!(timed_out.kind, DbErrorKind::Timeout);
+    Ok(())
+}
+
+/// A run that still waits for a pooled connection can be canceled and never starts.
+async fn assert_queued_cancel_contract(
+    gateway: &SqlxGateway,
+    key: &ConnectionKey,
+) -> GatewayTestResult<()> {
+    let spawn = |sql: &str| {
+        let gateway = gateway.clone();
+        let key = key.clone();
+        let request = request(sql, 10, None);
+        let id = request.id;
+        (
+            id,
+            tokio::spawn(async move { gateway.execute(&key, request).await }),
+        )
+    };
+    let blockers = (0..4)
+        .map(|_| spawn("SELECT pg_sleep(30)"))
+        .collect::<Vec<_>>();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (queued_id, queued) = spawn("SELECT 1");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let canceled = gateway.cancel(key, queued_id).await?;
+    for (id, _) in &blockers {
+        gateway.cancel(key, *id).await?;
+    }
+    for (_, blocker) in blockers {
+        assert!(blocker.await?.is_err());
+    }
+    let outcome = queued.await?;
+    assert!(canceled, "the waiting run must accept the cancel request");
+    assert_eq!(
+        outcome.err().map(|error| error.kind),
+        Some(DbErrorKind::Canceled)
+    );
+    assert!(!gateway.cancel(key, queued_id).await?);
     Ok(())
 }
 
@@ -459,6 +520,124 @@ async fn assert_read_only_contract(
         .ok_or_else(|| std::io::Error::other("read-only profile must reject row edits"))?;
     assert_eq!(edit_error.kind, DbErrorKind::Unsupported);
     Ok(read_only_key)
+}
+
+async fn assert_read_only_cannot_be_escaped(
+    gateway: &SqlxGateway,
+    writable: &ConnectionKey,
+    read_only: &ConnectionKey,
+    engine: Engine,
+) -> GatewayTestResult<()> {
+    gateway
+        .execute(
+            writable,
+            request("CREATE TABLE read_only_probe (id INT PRIMARY KEY)", 1, None),
+        )
+        .await?;
+    let insert = "INSERT INTO read_only_probe VALUES (1)";
+    let mut attempts = vec![
+        format!("SET default_transaction_read_only = off; {insert}"),
+        format!("SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE; {insert}"),
+        format!("SET TRANSACTION READ WRITE; {insert}"),
+        format!("BEGIN READ WRITE; {insert}; COMMIT"),
+        format!("BEGIN; SET TRANSACTION READ WRITE; {insert}; COMMIT"),
+        format!("COMMIT; SET default_transaction_read_only = off; {insert}"),
+        format!("BEGIN; SET default_transaction_read_only = off; COMMIT; {insert}"),
+        format!("SELECT set_config('transaction_read_only', 'off', false); {insert}"),
+    ];
+    if engine == Engine::Postgres {
+        attempts.extend([
+            format!("SET default_transaction_read_only = off; DO $$ BEGIN {insert}; END $$"),
+            format!("BEGIN READ WRITE; DO $$ BEGIN {insert}; END $$; COMMIT"),
+            format!(
+                "DO $$ BEGIN SET default_transaction_read_only = off; COMMIT; {insert}; END $$"
+            ),
+            format!(
+                "BEGIN; COMMIT; DO $$ BEGIN SET default_transaction_read_only = off; COMMIT; {insert}; END $$"
+            ),
+            "SET default_transaction_read_only = off; SELECT 2 AS id INTO read_only_copy"
+                .to_owned(),
+        ]);
+    }
+    let mut escaped = Vec::new();
+    for attempt in attempts {
+        let accepted = gateway
+            .execute(read_only, request(attempt.clone(), 1, None))
+            .await
+            .is_ok();
+        let removed = gateway
+            .execute(writable, request("DELETE FROM read_only_probe", 1, None))
+            .await?;
+        if accepted || removed.statements[0].rows_affected > 0 {
+            escaped.push(attempt);
+        }
+    }
+    // A setting changed by one run must not leak into later runs of the pooled connection.
+    for mode in [
+        "SET default_transaction_read_only = off",
+        "BEGIN READ WRITE",
+    ] {
+        gateway.execute(read_only, request(mode, 1, None)).await?;
+        if gateway
+            .execute(read_only, request(insert, 1, None))
+            .await
+            .is_ok()
+        {
+            escaped.push(format!("{mode} in an earlier run"));
+        }
+    }
+    gateway
+        .execute(writable, request("DROP TABLE read_only_probe", 1, None))
+        .await?;
+    assert!(
+        escaped.is_empty(),
+        "{engine:?}: read-only profile wrote through: {escaped:#?}"
+    );
+    assert_read_only_batches_still_run(gateway, read_only, engine).await
+}
+
+async fn assert_read_only_batches_still_run(
+    gateway: &SqlxGateway,
+    read_only: &ConnectionKey,
+    engine: Engine,
+) -> GatewayTestResult<()> {
+    let mut batches = vec![
+        ("SELECT 1 AS one; SELECT 2 AS two", 2),
+        ("BEGIN; SELECT 1 AS one; COMMIT", 3),
+        (
+            "BEGIN; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one; COMMIT",
+            4,
+        ),
+        ("SELECT 1 AS one", 1),
+        ("SET statement_timeout = 0; SELECT 1 AS one", 2),
+    ];
+    if engine == Engine::Postgres {
+        batches.extend([
+            ("VACUUM", 1),
+            ("SET LOCAL work_mem = '8MB'; SHOW work_mem", 2),
+            ("DO $$ BEGIN PERFORM 1; END $$", 1),
+        ]);
+    }
+    for (sql, statements) in batches {
+        let result = gateway
+            .execute(read_only, request(sql, 10, None))
+            .await
+            .map_err(|error| std::io::Error::other(format!("{engine:?}: {sql}: {error}")))?;
+        assert_eq!(result.statements.len(), statements, "{engine:?}: {sql}");
+    }
+    let failed = gateway
+        .execute(read_only, request("SELECT 1; SELEC 2", 10, None))
+        .await
+        .err()
+        .ok_or_else(|| std::io::Error::other("invalid SQL must fail on a read-only profile"))?;
+    assert_eq!(failed.code.as_deref(), Some("42601"));
+    if engine == Engine::Postgres {
+        assert_eq!(failed.position, Some(11));
+    }
+    gateway
+        .execute(read_only, request("SELECT 1", 10, None))
+        .await?;
+    Ok(())
 }
 
 async fn assert_dsql_multi_statement_contract(

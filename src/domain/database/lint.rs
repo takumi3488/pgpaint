@@ -1,7 +1,7 @@
 use super::engine::Engine;
 use super::sql::{
     StatementClass, Token, TokenKind, after_group, classify_statement, command_index,
-    is_identifier, split_statements, tokenize,
+    explain_has_analyze, is_identifier, split_statements, tokenize,
 };
 
 #[allow(clippy::module_name_repetitions)]
@@ -237,27 +237,6 @@ fn operation_index(tokens: &[Token<'_>], command: usize) -> Option<usize> {
         }
     }
     command_index(tokens, target)
-}
-
-fn explain_has_analyze(tokens: &[Token<'_>], explain: usize) -> bool {
-    let index = explain + 1;
-    if tokens.get(index).is_some_and(|token| token.is_symbol("(")) {
-        let Some(end) = after_group(tokens, index) else {
-            return false;
-        };
-        let options = &tokens[index + 1..end - 1];
-        if let Some(analyze) = options.iter().position(|token| token.is_word("ANALYZE")) {
-            return !options
-                .get(analyze + 1)
-                .is_some_and(|token| token.is_word("FALSE"));
-        }
-        return tokens
-            .get(end)
-            .is_some_and(|token| token.is_word("ANALYZE"));
-    }
-    tokens
-        .get(index)
-        .is_some_and(|token| token.is_word("ANALYZE"))
 }
 
 fn has_top_level_word(tokens: &[Token<'_>], start: usize, word: &str) -> bool {

@@ -1,0 +1,15 @@
+[package]
+edition = "2024"
+license = "MIT"
+name = "pgpaint-sql-lexer"
+publish = false
+version = "0.1.0"
+
+[lints.clippy]
+dbg_macro = "deny"
+expect_used = "deny"
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
