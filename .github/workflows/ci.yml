@@ -57,10 +57,39 @@ jobs:
         shell: bash
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+  kani:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      KANI_VERSION: 0.69.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Cache Kani
+        id: cache-kani
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/kani
+            ~/.cargo/bin/cargo-kani
+          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ env.KANI_VERSION }}
+
+      - name: Install Kani
+        if: steps.cache-kani.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo install --locked kani-verifier --version "$KANI_VERSION" && cargo kani setup
+
+      - name: Verify the SQL lexer
+        shell: bash
+        run: cargo kani -p pgpaint-sql-lexer -j --output-format terse
+
 
   automerge:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, kani]
     if: github.event.pull_request.user.login == 'renovate[bot]'
     permissions:
       contents: write

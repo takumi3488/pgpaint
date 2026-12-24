@@ -3838,6 +3838,7 @@ dependencies = [
  "gluon",
  "gluon-build",
  "hkdf 0.13.0",
+ "pgpaint-sql-lexer",
  "pgpaint-testkit",
  "serde",
  "serde_json",
@@ -3849,6 +3850,10 @@ dependencies = [
  "ts-rs",
  "uuid",
 ]
+
+[[package]]
+name = "pgpaint-sql-lexer"
+version = "0.1.0"
 
 [[package]]
 name = "pgpaint-testkit"

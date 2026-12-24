@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::domain::connection_profile::ConnectionProfileId;
 use crate::domain::database::{Cell, OwnerId, QueryId, QueryResult, StatementResult};
 use crate::domain::query_run::{
-    QueryRun, QueryRunOutcome, QueryRunStatus, QueryRunStore, QueryRunStoreError,
+    CancelRequest, QueryRun, QueryRunOutcome, QueryRunStatus, QueryRunStore, QueryRunStoreError,
 };
 
 const MAX_RUNS: usize = 100;
@@ -162,20 +162,22 @@ impl QueryRunStore for InMemoryQueryRunStore {
         owner: &OwnerId,
         profile_id: &ConnectionProfileId,
         id: QueryId,
-    ) -> bool {
+    ) -> CancelRequest {
         let now = Instant::now();
         let mut state = self.state();
         self.evict_expired(&mut state, now);
-        state
+        let Some(stored) = state
             .runs
             .get_mut(&RunKey::new(owner, profile_id, id))
-            .is_some_and(|stored| {
-                if stored.run.status != QueryRunStatus::Running {
-                    return false;
-                }
-                Arc::make_mut(&mut stored.run).cancel_requested = true;
-                true
-            })
+            .filter(|stored| stored.run.status == QueryRunStatus::Running)
+        else {
+            return CancelRequest::NotRunning;
+        };
+        if stored.run.cancel_requested {
+            return CancelRequest::AlreadyRequested;
+        }
+        Arc::make_mut(&mut stored.run).cancel_requested = true;
+        CancelRequest::Recorded
     }
 
     fn clear_cancel_request(&self, owner: &OwnerId, profile_id: &ConnectionProfileId, id: QueryId) {
@@ -516,6 +518,39 @@ mod tests {
         };
         assert!(statement.truncated);
         assert!(statement.rows.len() < 20);
+    }
+
+    #[test]
+    fn repeated_cancel_request_is_told_apart_from_the_first() {
+        let store = store(10, MAX_TOTAL_BYTES, MAX_RUN_BYTES);
+        let run = run("owner", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let (owner, profile_id, id) = (run.owner.clone(), run.profile_id.clone(), run.id);
+        assert!(store.insert(run).is_ok());
+
+        assert_eq!(
+            store.request_cancel(&owner, &profile_id, id),
+            CancelRequest::Recorded
+        );
+        assert_eq!(
+            store.request_cancel(&owner, &profile_id, id),
+            CancelRequest::AlreadyRequested
+        );
+        assert!(
+            store
+                .get(&owner, &profile_id, id)
+                .is_some_and(|run| run.cancel_requested)
+        );
+
+        store.clear_cancel_request(&owner, &profile_id, id);
+        assert_eq!(
+            store.request_cancel(&owner, &profile_id, id),
+            CancelRequest::Recorded
+        );
+        store.finish(&owner, &profile_id, id, QueryRunOutcome::Canceled(None));
+        assert_eq!(
+            store.request_cancel(&owner, &profile_id, id),
+            CancelRequest::NotRunning
+        );
     }
 
     #[test]
