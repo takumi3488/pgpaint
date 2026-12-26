@@ -40,8 +40,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const POSTGRES_TAG: &str = "18.6-trixie";
-const COCKROACH_TAG: &str = "v25.4.23";
+const POSTGRES_TAG: &str = "18.7-trixie";
+const COCKROACH_TAG: &str = "v25.4.24";
 const YUGABYTE_TAG: &str = "2025.2.8.0-b60";
 // Stable Floci 2.3.0 rejects DSQL CreateCluster; use a dated nightly until it is released.
 const FLOCI_TAG: &str = "nightly-10312026";
